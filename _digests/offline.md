@@ -30,20 +30,94 @@ date: 2025-12-14
 <script src="https://cdnjs.cloudflare.com/ajax/libs/moment.js/2.30.1/moment.min.js"></script>
 
 <style>
-  .offline-favorite {
-    color: #777;
-    font-size: 1.2em;
+  .offline-favorite-rating {
+    display: inline-flex;
+    gap: 1px;
+    white-space: nowrap;
   }
 
-  .offline-favorite.is-favorite {
+  .offline-favorite-rating button {
+    border: 0;
+    background: transparent;
+    color: #777;
+    cursor: pointer;
+    font-size: 1.2em;
+    line-height: 1;
+    padding: 0 1px;
+  }
+
+  .offline-favorite-rating button.is-favorite {
     color: #ff3b65;
+  }
+
+  .offline-favorite-rating button:focus-visible {
+    outline: 2px solid #ff3b65;
+    outline-offset: 1px;
+  }
+
+  #tbl4idb-select-page {
+    cursor: pointer;
+  }
+
+  #divTbl4idb .dt-button.offline-action-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    border-radius: 6px;
+    color: #fff;
+    font-weight: 600;
+    padding: 0.45rem 0.8rem;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+  }
+
+  #divTbl4idb .dt-button.offline-play-button {
+    background: #2563eb;
+    border-color: #2563eb;
+  }
+
+  #divTbl4idb .dt-button.offline-play-button:hover {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+  }
+
+  #divTbl4idb .dt-button.offline-refresh-button {
+    background: #0f766e;
+    border-color: #0f766e;
+  }
+
+  #divTbl4idb .dt-button.offline-refresh-button:hover {
+    background: #115e59;
+    border-color: #115e59;
+  }
+
+  #divTbl4idb .dt-button.offline-action-button:hover {
+    color: #fff;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
+    transform: translateY(-1px);
+  }
+
+  #divTbl4idb .dt-button.offline-action-button:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+  }
+
+  #divTbl4idb .dt-button.offline-remove-selected {
+    background: #b42318;
+    border-color: #b42318;
+    color: #fff;
+  }
+
+  #divTbl4idb .dt-button.offline-remove-selected:hover {
+    background: #8f1d14;
+    border-color: #8f1d14;
+    color: #fff;
   }
 </style>
 
 <div id="divTbl4idb">
 <table id="tbl4idb" class="stripe row-border order-column" cellspacing="0" width="100%">
     <thead>
-        <tr> <th></th>       
+        <tr> <th><input id="tbl4idb-select-page" type="checkbox" aria-label="Select all rows on this page"></th>
           <th>artist</th>
           <th>name</th>
           <th>mimeType</th>
@@ -124,7 +198,10 @@ function updateCoverImg(rIdx){
   let currentSong=xplayer.list.audios[rIdx];
   console.log(`updateCoverImg: ${JSON.stringify(currentSong)} / rIdx=${rIdx}`)
   if(srcSet && currentSong){
-    srcSet.srcset=currentSong.cover;
+    const cover = currentSong.cover || currentSong.meta?.cover;
+    if (typeof cover === 'string' && cover.trim() && cover !== 'undefined') {
+      srcSet.srcset = cover;
+    }
     let divCaption=document.querySelector("div.caption");
     divCaption.innerHTML   =`<p style='text-align: center;'>${currentSong.name}<br>${currentSong.artist}</p>`;
   }
@@ -139,13 +216,13 @@ async function addFavoriteStatus(records) {
     request.onsuccess = (event) => {
       const cursor = event.target.result;
       if (cursor) {
-        favoriteByFileName.set(cursor.value.fileName, !!cursor.value.fav);
+        favoriteByFileName.set(cursor.value.fileName, normalizeFavoriteRating(cursor.value.fav));
         cursor.continue();
         return;
       }
 
       records.forEach(record => {
-        record.fav = favoriteByFileName.get(record.fileName) || false;
+        record.fav = normalizeFavoriteRating(favoriteByFileName.get(record.fileName));
       });
       resolve(records);
     };
@@ -189,6 +266,30 @@ if(cpPlaylist=='random'){//no param has been passed yet to set the xPlayer
 }
 
 let dt=null, dt4desc=null;
+const favoriteRatingsUpdating = new Set();
+function normalizeFavoriteRating(value) {
+  if (value === true) return 5;
+  if (value === false || value == null) return null;
+  const rating = Number(value);
+  return Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : null;
+}
+
+function saveFavoriteRating(fileName, rating) {
+  return new Promise((resolve, reject) => {
+    const transaction = idb4songs.transaction([favoritesStoreName], 'readwrite');
+    const objectStore = transaction.objectStore(favoritesStoreName);
+    const normalizedRating = normalizeFavoriteRating(rating);
+    objectStore.put({
+      [storeKey]: fileName,
+      fav: normalizedRating,
+      updatedAt: Date.now()
+    });
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error || new Error('Favorite transaction aborted'));
+  });
+}
+
 function rmKey(key) {
   return new Promise((resolve, reject) => {
     if (!idb4songs) {
@@ -215,14 +316,19 @@ function renderData2table(arr4tb){
   // Initialise the DataTable
   dt=new DataTable('#tbl4idb', {
     columnDefs: [
-        {//checkbox for the 1st select col
-            orderable: false,
-            render: DataTable.render.select(),
-            targets: 0,
-            searchable: false            
-        }
+      {
+        orderable: false,
+        render: function (data, type) {
+          if (type === 'display') {
+            return '<input type="checkbox" class="tbl4idb-row-select" aria-label="Select row">';
+          }
+          return '';
+        },
+        targets: 0,
+        searchable: false
+      }
     ],
-    columns: [{data:0}, { data: 'artist' },{ data: 'name' }, { data: 'mimeType' }, { data: 'size' }, 
+    columns: [{ data: null }, { data: 'artist' },{ data: 'name' }, { data: 'mimeType' }, { data: 'size' }, 
       { data: 'timestamp', render: function (data, type, row) {
         if (type === 'display' || type === 'filter') {
             // Assuming 'data' is a timestamp in milliseconds
@@ -233,52 +339,120 @@ function renderData2table(arr4tb){
         }
         return data; // For sorting and other types, return original data
       }},
-      { data: 'fav', render: function (data, type) {
+      { data: 'fav', render: function (data, type, row) {
+        const rating = normalizeFavoriteRating(data);
         if (type === 'display') {
-          const label = data ? 'Favorite' : 'Not favorite';
-          const heart = data ? '♥' : '♡';
-          return `<span class="offline-favorite${data ? ' is-favorite' : ''}" aria-label="${label}" title="${label}">${heart}</span>`;
+          const hearts = [1, 2, 3, 4, 5].map(value => {
+            const label = rating === value ? `Remove ${value}-heart rating` : `Set ${value}-heart rating`;
+            return `<button type="button" class="${value <= rating ? 'is-favorite' : ''}" data-rating="${value}" aria-label="${label}" title="${label}">${value <= rating ? '♥' : '♡'}</button>`;
+          }).join('');
+          return `<span class="offline-favorite-rating" data-file-name="${encodeURIComponent(row.fileName)}">${hearts}</span>`;
         }
-        if (type === 'filter') return data ? 'Favorite' : 'Not favorite';
-        return data ? 1 : 0;
+        if (type === 'filter') return rating === null ? 'Unfavorited' : `${rating} heart${rating === 1 ? '' : 's'}`;
+        return rating === null ? 0 : rating;
       }}],
     data: arr4tb,
     // layout: {
     //   topStart: { }
     // },
-    order: [[4, 'desc']],
+    order: [[6, 'desc']],
     // select: true
     select: {
         style: 'os',
         selector: 'td:first-child'
     }
   });
+  dt.on('click', '.offline-favorite-rating button', async function(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    const button = event.currentTarget;
+    const rating = Number(button.dataset.rating);
+    const rowApi = dt.row(button.closest('tr'));
+    const row = rowApi.data();
+    if (!row) {
+      console.error('Cannot update favorite rating because the table row is unavailable.');
+      return;
+    }
+    if (favoriteRatingsUpdating.has(row.fileName)) return;
+    const currentRating = normalizeFavoriteRating(row.fav);
+    const nextRating = currentRating === rating ? null : rating;
+    const ratingButtons = button.closest('.offline-favorite-rating').querySelectorAll('button');
+    favoriteRatingsUpdating.add(row.fileName);
+    ratingButtons.forEach(ratingButton => ratingButton.disabled = true);
+    try {
+      await saveFavoriteRating(row.fileName, nextRating);
+      rowApi.data({ ...row, fav: nextRating }).draw('page');
+    } catch (error) {
+      console.error(`Failed to save favorite rating for ${row.fileName}:`, error);
+      ratingButtons.forEach(ratingButton => ratingButton.disabled = false);
+    } finally {
+      favoriteRatingsUpdating.delete(row.fileName);
+    }
+  });
+  const pageSelectCheckbox = document.querySelector('#tbl4idb-select-page');
+  function updatePageSelectionControl() {
+    if (!pageSelectCheckbox) return;
+    const pageRows = dt.rows({ page: 'current' });
+    let selectedCount = 0;
+    let rowCount = 0;
+    pageRows.nodes().each(function(row) {
+      rowCount++;
+      const rowApi = dt.row(row);
+      const isSelected = rowApi.selected();
+      const rowCheckbox = row.querySelector('.tbl4idb-row-select');
+      if (rowCheckbox) rowCheckbox.checked = isSelected;
+      if (isSelected) selectedCount++;
+    });
+    pageSelectCheckbox.checked = rowCount > 0 && selectedCount === rowCount;
+    pageSelectCheckbox.indeterminate = selectedCount > 0 && selectedCount < rowCount;
+  }
+
+  pageSelectCheckbox.onchange = function() {
+    const pageRows = dt.rows({ page: 'current' });
+    if (pageSelectCheckbox.checked) pageRows.select();
+    else pageRows.deselect();
+  };
+
+  dt.on('click', '.tbl4idb-row-select', function(event) {
+    event.stopPropagation();
+    const row = dt.row(event.currentTarget.closest('tr'));
+    if (row.selected()) row.deselect();
+    else row.select();
+  });
+
+  dt.on('draw select deselect', updatePageSelectionControl);
+  updatePageSelectionControl();
   //make a `rm` btn to rm selected rows
   const btnRm = document.createElement('button');
-  btnRm.textContent ="RM Selected ... ";
+  btnRm.textContent ="⚠ RM Selected ... ";
   btnRm.id='btnRm';
-  btnRm.classList.add("dt-button");
+  btnRm.classList.add("dt-button", "offline-remove-selected");
   dtSearchParentDiv=document.querySelector("#divTbl4idb .dt-layout-cell.dt-end");
   dtSearchParentDiv.insertBefore(btnRm, dtSearchParentDiv.firstChild);
   
   btnRm.addEventListener('click', async () => {    
     var selectedRowsData = dt.rows({ selected: true }).data();
     // Iterate through the selected rows' data
-    if(confirm(`Removing cached ${selectedRowsData.length} songs?`))
+    if (
+      confirm(`Removing cached ${selectedRowsData.length} songs?`) &&
+      confirm(`Confirm permanent deletion of ${selectedRowsData.length} selected songs?`)
+    ) {
       selectedRowsData.each(async function(rowData) {
           console.log(rowData); // rowData will contain the data for each selected row        
           // if(await keyExists(rowData['fileName'])>0){
           await rmKey(rowData['fileName']);
           // }
       });
+    }
     //reload the data
     let data4tbl=await addFavoriteStatus(await idb2dataArray(idb4songs, storeName));
     renderData2table(data4tbl);
   });  
 
   const btnPlaySelected= document.createElement('button');
-  btnPlaySelected.textContent ="Play Selected";  
-  btnPlaySelected.classList.add("dt-button");  
+  btnPlaySelected.innerHTML = '<span aria-hidden="true">▶</span> Play Selected';
+  btnPlaySelected.setAttribute('aria-label', 'Play selected songs');
+  btnPlaySelected.classList.add("dt-button", "offline-action-button", "offline-play-button");
   dtSearchParentDiv.insertBefore(btnPlaySelected, dtSearchParentDiv.firstChild);
   btnPlaySelected.addEventListener('click', async () => { 
     if (typeof xplayer === 'undefined' || !xplayer) {
@@ -295,6 +469,16 @@ function renderData2table(arr4tb){
       else
         xplayer.list.add([{"name":rowData['name'], "artist":rowData['artist'], "url":URL.createObjectURL(aBlob.data)}]);
     });    
+  });
+
+  const btnRefresh = document.createElement('button');
+  btnRefresh.innerHTML = '<span aria-hidden="true">↻</span> Refresh';
+  btnRefresh.setAttribute('aria-label', 'Refresh cached songs');
+  btnRefresh.classList.add("dt-button", "offline-action-button", "offline-refresh-button");
+  dtSearchParentDiv.insertBefore(btnRefresh, btnRm);
+  btnRefresh.addEventListener('click', async () => {
+    const data4tbl = await addFavoriteStatus(await idb2dataArray(idb4songs, storeName));
+    renderData2table(data4tbl);
   });
 }
 

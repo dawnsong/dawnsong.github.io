@@ -1,3 +1,10 @@
+function normalizeFavoriteRating(value) {
+  if (value === true) return 5;
+  if (value === false || value == null) return null;
+  const rating = Number(value);
+  return Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : null;
+}
+
 function parseJsonResponses(text) {
   try {
     const parsed = JSON.parse(text);
@@ -112,7 +119,12 @@ async function syncFavorites({
       record &&
       typeof record.key === "string" &&
       record.key.length > 0 &&
-      typeof record.fav === "boolean" &&
+      (record.fav == null ||
+        typeof record.fav === "boolean" ||
+        (typeof record.fav === "number" &&
+          Number.isInteger(record.fav) &&
+          record.fav >= 1 &&
+          record.fav <= 5)) &&
       Number.isFinite(Number(record.updatedAt))
   );
   if (records.length !== localRecords.length)
@@ -159,7 +171,12 @@ async function syncFavorites({
     const fields = response.found.fields || {};
     remoteByDocumentId.set(documentId, {
       key: fields.key && fields.key.stringValue,
-      fav: !!(fields.fav && fields.fav.booleanValue),
+      fav:
+        fields.fav && fields.fav.booleanValue !== undefined
+          ? normalizeFavoriteRating(fields.fav.booleanValue)
+          : fields.fav && fields.fav.integerValue !== undefined
+            ? normalizeFavoriteRating(fields.fav.integerValue)
+            : null,
       updatedAt:
         Number(
           fields.updatedAt &&
@@ -213,7 +230,14 @@ async function syncFavorites({
               name: `${collection}/${documentId}`,
               fields: {
                 key: { stringValue: local.key },
-                fav: { booleanValue: local.fav },
+                fav:
+                  normalizeFavoriteRating(local.fav) === null
+                    ? { nullValue: null }
+                    : {
+                        integerValue: String(
+                          normalizeFavoriteRating(local.fav)
+                        ),
+                      },
                 updatedAt: {
                   integerValue: String(Math.trunc(Number(local.updatedAt))),
                 },

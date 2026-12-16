@@ -13,6 +13,14 @@
 function randomInt(min, max) { // min and max included 
   return Math.floor(Math.random() * (max - min + 1) + min);
 }
+function randomSample(items, size) {
+  const shuffledItems = items.slice();
+  for (let i = shuffledItems.length - 1; i > 0; i--) {
+    const randomIndex = Math.floor(Math.random() * (i + 1));
+    [shuffledItems[i], shuffledItems[randomIndex]] = [shuffledItems[randomIndex], shuffledItems[i]];
+  }
+  return shuffledItems.slice(0, size);
+}
 async function json2array(url4gJson, limit, requiredIndex){
   console.log(`Fetching JSON from ${url4gJson} ...`);
   try {
@@ -206,10 +214,11 @@ var pPlaylist=getParam('playlist', 'random');
 console.log(`Initial pPlaylist=${pPlaylist}`);
 
 var songIdx=randomInt(0, 457);
-var requestedSongs = Number.parseInt(getParam('x', '10'), 10);
+var maxSongs = pPlaylist === 'offline' ? 100 : 10;
+var requestedSongs = Number.parseInt(getParam('x', String(maxSongs)), 10);
 var nSongs = Number.isFinite(requestedSongs) && requestedSongs > 0
-  ? Math.min(requestedSongs, 10)
-  : 10;
+  ? Math.min(requestedSongs, maxSongs)
+  : maxSongs;
 var requestedSongIndex = Number.parseInt(getParam('song-index', ''), 10);
 var returnSongIndex = Number.isInteger(requestedSongIndex) && requestedSongIndex >= 0
   ? requestedSongIndex
@@ -463,6 +472,12 @@ async function loadAudioBlob(key) {
     req.onerror = () => reject(req.error);
   });
 }
+function normalizeFavoriteRating(value) {
+  if (value === true) return 5;
+  if (value === false || value == null) return null;
+  const rating = Number(value);
+  return Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : null;
+}
 function getSongFavoriteKey(song) {
   if (song.favKey) return song.favKey;
   if (song.fileName) return song.fileName;
@@ -478,16 +493,21 @@ function loadSongFavorite(key) {
   return new Promise((resolve, reject) => {
     const transaction = idb4songs.transaction([favoritesStoreName], 'readonly');
     const request = transaction.objectStore(favoritesStoreName).get(key);
-    request.onsuccess = () => resolve(request.result || null);
+    request.onsuccess = () => {
+      const favorite = request.result || null;
+      if (favorite) favorite.fav = normalizeFavoriteRating(favorite.fav);
+      resolve(favorite);
+    };
     request.onerror = () => reject(request.error);
   });
 }
 function saveSongFavorite(key, fav, updatedAt = Date.now()) {
   return new Promise((resolve, reject) => {
     const transaction = idb4songs.transaction([favoritesStoreName], 'readwrite');
+    const rating = normalizeFavoriteRating(fav);
     transaction.objectStore(favoritesStoreName).put({
       [storeKey]: key,
-      fav: !!fav,
+      fav: rating,
       updatedAt
     });
     transaction.oncomplete = () => resolve();
@@ -563,9 +583,10 @@ async function saveSongFavorites(favorites) {
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error || new Error('Favorite transaction aborted'));
       page.forEach(favorite => {
+        const rating = normalizeFavoriteRating(favorite.fav);
         objectStore.put({
           [storeKey]: favorite.key,
-          fav: !!favorite.fav,
+          fav: rating,
           updatedAt: Number(favorite.updatedAt) || 0
         });
       });
@@ -579,7 +600,7 @@ async function hydrateSongFavorites(songs) {
   await Promise.all(songs.map(async (song) => {
     song.favKey = getSongFavoriteKey(song);
     const favorite = await loadSongFavorite(song.favKey);
-    if (favorite) song.fav = favorite.fav;
+    if (favorite) song.fav = normalizeFavoriteRating(favorite.fav);
   }));
 }
 async function syncCurrentPlaylistFavoritesToCloud(user, songs = xplayer && xplayer.list ? xplayer.list.audios : [], priorityKey = '') {
@@ -609,7 +630,7 @@ async function syncCurrentPlaylistFavoritesToCloud(user, songs = xplayer && xpla
       const favorite = await loadSongFavorite(song.favKey);
       return {
         key: song.favKey,
-        fav: favorite ? favorite.fav : !!song.fav,
+        fav: normalizeFavoriteRating(favorite ? favorite.fav : song.fav),
         updatedAt: favorite ? Number(favorite.updatedAt) || 0 : 0,
         exists: !!favorite
       };
@@ -903,12 +924,10 @@ window.addEventListener('load', async () => {
   //https://blog.q-bit.me/how-to-use-indexeddb-to-store-images-and-other-files-in-your-browser/          
   // renderAvailableImagesFromDb();    
   if(pPlaylist=='offline'){//highest priority to load from local IndexedDB
-    let allSongs=await idb2dataArray(idb4songs, storeName, nSongs);
-    console.log('allSongs from IndexedDB: ', allSongs);    
-    let resultSongs=Array(allSongs.length).fill({});
-    let idx=0;
-    await Promise.all(allSongs.map(async (song) => {
-      // console.log(`Index: ${idx}, Value: ${song}`);
+    const allSongs = await idb2dataArray(idb4songs, storeName);
+    const selectedSongs = randomSample(allSongs, nSongs);
+    console.log(`Loaded ${allSongs.length} offline songs; selected ${selectedSongs.length} at random.`);
+    const resultSongs = await Promise.all(selectedSongs.map(async (song) => {
       let aBlob=await loadAudioBlob(song['fileName']); 
       let oneSong={};
       oneSong['name']=song['name'];
@@ -918,7 +937,7 @@ window.addEventListener('load', async () => {
       oneSong['cover']='';
       oneSong['meta']=song['meta'] || {};
       if(aBlob != null ) oneSong['url']=URL.createObjectURL(aBlob.data);              
-      resultSongs[idx++]=oneSong;
+      return oneSong;
     }));
     console.log('resultSongs from IndexedDB: ', resultSongs);    
     jsonUrl=url4jsonArray(JSON.stringify(resultSongs));  
