@@ -465,6 +465,11 @@ ninja.data = [{
           description: "play when my data runs out",
           section: "Digests",handler: () => {
               window.location.href = "/digests/offline/";
+            },},{id: "digests-春联",
+          title: '春联',
+          description: "春节门上的对联传统与名联",
+          section: "Digests",handler: () => {
+              window.location.href = "/digests/chunlian/";
             },},{id: "news-a-simple-inline-announcement",
           title: 'A simple inline announcement.',
           description: "",
