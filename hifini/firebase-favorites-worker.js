@@ -1,5 +1,5 @@
 function normalizeFavoriteRating(value) {
-  if (value === true) return 5;
+  if (value === true) return 1;
   if (value === false || value == null) return null;
   const rating = Number(value);
   return Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : null;
