@@ -15,6 +15,7 @@ display_categories:
     cryoET,
     cryoEM,
     意公子,
+    中国,
   ]
 horizontal: true
 ---
