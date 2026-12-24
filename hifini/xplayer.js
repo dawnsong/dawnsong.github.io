@@ -13,15 +13,31 @@
 function randomInt(min, max) { // min and max included 
   return Math.floor(Math.random() * (max - min + 1) + min);
 }
-function randomSample(items, size) {
-  const shuffledItems = items.slice();
-  for (let i = shuffledItems.length - 1; i > 0; i--) {
-    const randomIndex = Math.floor(Math.random() * (i + 1));
-    [shuffledItems[i], shuffledItems[randomIndex]] = [shuffledItems[randomIndex], shuffledItems[i]];
+function addWeightedCandidate(candidates, song, limit, favoriteRatings) {
+  const rating = normalizeFavoriteRating(favoriteRatings.get(getSongFavoriteKey(song)));
+  const weight = rating === null ? 1 : rating + 1;
+  const candidate = {
+    song,
+    key: -Math.log(Math.random() || Number.MIN_VALUE) / weight
+  };
+  if (candidates.length < limit) {
+    candidates.push(candidate);
+    return;
   }
-  return shuffledItems.slice(0, size);
+  let worstIndex = 0;
+  for (let index = 1; index < candidates.length; index++) {
+    if (candidates[index].key > candidates[worstIndex].key) worstIndex = index;
+  }
+  if (candidate.key < candidates[worstIndex].key) candidates[worstIndex] = candidate;
 }
-async function json2array(url4gJson, limit, requiredIndex){
+function weightedRandomSample(items, size, favoriteRatings) {
+  const candidates = [];
+  items.forEach(song => addWeightedCandidate(candidates, song, size, favoriteRatings));
+  return candidates
+    .sort((left, right) => left.key - right.key)
+    .map(candidate => candidate.song);
+}
+async function json2array(url4gJson, limit, requiredIndex, favoriteRatings = new Map()){
   console.log(`Fetching JSON from ${url4gJson} ...`);
   try {
     const response = await fetch(url4gJson);
@@ -32,6 +48,8 @@ async function json2array(url4gJson, limit, requiredIndex){
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const selectedSongs = [];
+    const weightedCandidates = [];
+    const useWeightedRandom = pRandom > 0 && songIdx !== 0;
     let requiredSong = null;
     let songsSeen = 0;
     let inArray = false;
@@ -77,13 +95,10 @@ async function json2array(url4gJson, limit, requiredIndex){
           const song = JSON.parse(elementBuffer);
           song.playlistIndex = songsSeen;
           if (requiredIndex === songsSeen) requiredSong = song;
-          if (pRandom <= 0 || songIdx === 0) {
-            if (selectedSongs.length < limit) selectedSongs.push(song);
-          } else if (selectedSongs.length < limit) {
-            selectedSongs.push(song);
+          if (useWeightedRandom) {
+            addWeightedCandidate(weightedCandidates, song, limit, favoriteRatings);
           } else {
-            const replacementIndex = Math.floor(Math.random() * (songsSeen + 1));
-            if (replacementIndex < limit) selectedSongs[replacementIndex] = song;
+            if (selectedSongs.length < limit) selectedSongs.push(song);
           }
           songsSeen++;
           elementBuffer = '';
@@ -91,7 +106,7 @@ async function json2array(url4gJson, limit, requiredIndex){
             stopReading = true;
             break;
           }
-          if (requiredIndex === null && selectedSongs.length >= limit && (pRandom <= 0 || songIdx === 0)) {
+          if (requiredIndex === null && selectedSongs.length >= limit && !useWeightedRandom) {
             stopReading = true;
             break;
           }
@@ -115,6 +130,11 @@ async function json2array(url4gJson, limit, requiredIndex){
     }
 
     if (!stopReading && (!arrayClosed || elementBuffer)) throw new Error('Playlist JSON ended before its array was complete.');
+    if (useWeightedRandom) {
+      selectedSongs.push(...weightedCandidates
+        .sort((left, right) => left.key - right.key)
+        .map(candidate => candidate.song));
+    }
     if (requiredSong) {
       const selectedIndex = selectedSongs.findIndex(song => song.playlistIndex === requiredIndex);
       if (selectedIndex < 0 && selectedSongs.length) selectedSongs[selectedSongs.length - 1] = requiredSong;
@@ -165,6 +185,25 @@ async function idb2dataArray(idb, storeName, limit = Infinity){
     transaction.onerror = (event) => {
       reject(`Transaction error: ${event.target.errorCode}`);
     }; 
+  });
+}
+async function idb2favoriteRatings(idb) {
+  return new Promise((resolve, reject) => {
+    const transaction = idb.transaction([favoritesStoreName], 'readonly');
+    const request = transaction.objectStore(favoritesStoreName).openCursor();
+    const favoriteRatings = new Map();
+    request.onsuccess = event => {
+      const cursor = event.target.result;
+      if (cursor) {
+        favoriteRatings.set(cursor.value[storeKey], normalizeFavoriteRating(cursor.value.fav));
+        cursor.continue();
+        return;
+      }
+      resolve(favoriteRatings);
+    };
+    request.onerror = () => reject(request.error);
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error || new Error('Favorite ratings lookup transaction aborted.'));
   });
 }
 function url4jsonArray(jsonArray){
@@ -921,11 +960,12 @@ window.addEventListener('load', async () => {
     { name: storeName, keyPath: storeKey },
     { name: favoritesStoreName, keyPath: storeKey }
   ]);
+  const favoriteRatings = await idb2favoriteRatings(idb4songs);
   //https://blog.q-bit.me/how-to-use-indexeddb-to-store-images-and-other-files-in-your-browser/          
   // renderAvailableImagesFromDb();    
   if(pPlaylist=='offline'){//highest priority to load from local IndexedDB
     const allSongs = await idb2dataArray(idb4songs, storeName);
-    const selectedSongs = randomSample(allSongs, nSongs);
+    const selectedSongs = weightedRandomSample(allSongs, nSongs, favoriteRatings);
     console.log(`Loaded ${allSongs.length} offline songs; selected ${selectedSongs.length} at random.`);
     const resultSongs = await Promise.all(selectedSongs.map(async (song) => {
       let aBlob=await loadAudioBlob(song['fileName']); 
@@ -944,7 +984,7 @@ window.addEventListener('load', async () => {
     console.log('jsonUrl for offline playlist: ', jsonUrl);
   }  
   //make player
-  json2array(jsonUrl, nSongs, returnSongIndex).then(async songs => {
+  json2array(jsonUrl, nSongs, returnSongIndex, favoriteRatings).then(async songs => {
     if(songs){      
       // console.log('Parsed songs: ', songs);
       const restoredSongIndex = returnSongIndex !== null
